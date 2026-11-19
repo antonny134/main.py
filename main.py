@@ -8,7 +8,7 @@ from typing import Literal
 import webbrowser
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
 app = FastAPI()
@@ -219,9 +219,13 @@ def imagem_produto(nome_arquivo: str):
         raise HTTPException(status_code=404, detail="Imagem não encontrada.")
     return FileResponse(caminho)
 
+
+# A página da Gestão está embutida neste arquivo (variável PAGINA_GESTAO, no final).
+@app.get("/gestao")
 @app.get("/painel")
 def painel():
-    return FileResponse(PASTA_PROJETO / "painel.html")
+    return HTMLResponse(PAGINA_GESTAO)
+
 
 @app.get("/produtos-lanche")
 @app.get("/produtos")
@@ -619,6 +623,11 @@ def iniciar_janela():
     seletor_categoria.bind("<<ComboboxSelected>>", atualizar_lista)
     atualizar_lista()
     janela.mainloop()
+
+
+# ---------- Página da Gestão (embutida) ----------
+# Servida em /gestao e /painel. É o mesmo conteúdo do antigo gestao.html.
+PAGINA_GESTAO = r"""__GESTAO_HTML__"""
 
 
 if __name__ == "__main__":
