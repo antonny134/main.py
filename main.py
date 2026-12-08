@@ -208,7 +208,10 @@ def abrir_gerenciador(request: Request):
     local = request.client and request.client.host in ("127.0.0.1", "::1")
     if os.environ.get("VERCEL") or not local:
         return RedirectResponse("/gestao")
-    subprocess.Popen([sys.executable, str(Path(__file__).resolve())])
+    subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve())],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     return {"mensagem": "Gerenciador aberto neste computador."}
 
 
