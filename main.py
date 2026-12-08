@@ -1,8 +1,9 @@
+import ast
 import base64
 import os
 import math
-import json
 import mimetypes
+import re
 import subprocess
 import sys
 import threading
@@ -32,49 +33,43 @@ app.add_middleware(
     allow_headers=["*"],
 )
 produtos = []
-
 bebidas = []
 
-# ---------- Persistência em arquivo ----------
-ARQUIVO_BANCO = PASTA_PROJETO / "banco.json"
+# ---------- Banco salvo dentro deste arquivo ----------
+# A linha abaixo é reescrita pelo próprio programa. Mantenha em uma linha só.
+BANCO = {"produtos": [], "bebidas": []}
 
-
+ARQUIVO = Path(__file__).resolve()
+LINHA_BANCO = re.compile(r"^BANCO = .*$", re.MULTILINE)
+ultima_leitura = None
 trava = threading.Lock()  # as rotas rodam em paralelo: uma alteração por vez
 
 
 def salvar_banco():
     if os.environ.get("VERCEL"):
         return  # disco somente leitura na Vercel: alterações ficam só em memória
-    # grava num temporário e troca, para uma falha não corromper o banco
-    temporario = ARQUIVO_BANCO.with_suffix(".tmp")
-    temporario.write_text(
-        json.dumps({"produtos": produtos, "bebidas": bebidas}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    temporario.replace(ARQUIVO_BANCO)
+    linha = "BANCO = " + repr({"produtos": produtos, "bebidas": bebidas})
+    codigo, trocas = LINHA_BANCO.subn(lambda _: linha, ARQUIVO.read_text(encoding="utf-8"), count=1)
+    if not trocas:
+        raise OSError("Linha BANCO não encontrada no main.py")
+    # grava num temporário e troca, para uma falha não corromper o main.py
+    temporario = ARQUIVO.with_suffix(".tmp")
+    temporario.write_text(codigo, encoding="utf-8")
+    temporario.replace(ARQUIVO)
 
 
 def carregar_banco():
-    if not ARQUIVO_BANCO.is_file():
+    # relê só quando o arquivo mudou (ex.: salvo pela janela do /config)
+    global ultima_leitura
+    modificado = ARQUIVO.stat().st_mtime_ns
+    if modificado == ultima_leitura:
         return
-    try:
-        dados = json.loads(ARQUIVO_BANCO.read_text(encoding="utf-8-sig"))
-        listas = []
-        for chave in ("produtos", "bebidas"):
-            listas.append([
-                {"descricao": "", "url_foto": "", **item} for item in dados.get(chave, [])
-            ])
-        for item in listas[0] + listas[1]:
-            item["id_produto"] = int(item["id_produto"])
-            item["valor"] = float(item["valor"])
-            item["nome"] = str(item["nome"])
-    except (ValueError, KeyError, TypeError, AttributeError) as erro:
-        copia = ARQUIVO_BANCO.with_name("banco.invalido.json")
-        if not os.environ.get("VERCEL"):
-            ARQUIVO_BANCO.replace(copia)  # preserva o arquivo com problema
-        print(f"banco.json inválido: {erro}", file=sys.stderr)
-        return
-    produtos[:], bebidas[:] = listas  # troca o conteúdo mantendo as mesmas listas
+    achado = LINHA_BANCO.search(ARQUIVO.read_text(encoding="utf-8"))
+    if achado:
+        dados = ast.literal_eval(achado.group().split("=", 1)[1].strip())
+        produtos[:] = dados["produtos"]
+        bebidas[:] = dados["bebidas"]
+    ultima_leitura = modificado
 
 
 def salvar_ou_desfazer(copia_produtos, copia_bebidas):
@@ -134,13 +129,17 @@ def painel():
 @app.get("/produtos-lanche")
 @app.get("/produtos")
 def lista_produto():
-    return produtos
+    with trava:
+        carregar_banco()
+        return list(produtos)
 
 
 @app.get("/produto-suco")
 @app.get("/suco")
 def lista_suco():
-    return bebidas
+    with trava:
+        carregar_banco()
+        return list(bebidas)
 
 
 @app.post("/produtos", status_code=201)
@@ -148,6 +147,7 @@ def adicionar_produto(novo: NovoProduto):
     if not novo.nome.strip():
         raise HTTPException(status_code=422, detail="O nome do produto é obrigatório.")
     with trava:
+        carregar_banco()
         antes = copiar_banco()
         proximo_id = max((p["id_produto"] for p in produtos + bebidas), default=0) + 1
         item = {
@@ -167,6 +167,7 @@ def atualizar_produto(id_produto: int, atualizado: NovoProduto):
     if not atualizado.nome.strip():
         raise HTTPException(status_code=422, detail="O nome do produto é obrigatório.")
     with trava:
+        carregar_banco()
         antes = copiar_banco()
         for lista in (produtos, bebidas):
             for item in lista:
@@ -191,6 +192,7 @@ def atualizar_produto(id_produto: int, atualizado: NovoProduto):
 @app.delete("/produtos/{id_produto}")
 def apagar_produto(id_produto: int):
     with trava:
+        carregar_banco()
         antes = copiar_banco()
         for lista in (produtos, bebidas):
             for p in lista:
@@ -1209,7 +1211,9 @@ PAGINA_GESTAO = r"""<!doctype html>
 
     <script>
       /* ---------- configuração (igual ao index.html) ---------- */
-      const API_BASE = "https://mainpy-one.vercel.app";
+      const API_BASE = ["localhost", "127.0.0.1"].includes(location.hostname)
+        ? location.origin
+        : "https://mainpy-one.vercel.app";
       const PAINEL_ID = "cardapio-painel-7f3k";
       const CANAL_PAINEL = "cardapio-pedidos";
       const CHAVE_PEDIDOS = "gestao:pedidos";
