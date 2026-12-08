@@ -1,5 +1,6 @@
 import ast
 import base64
+import json
 import os
 import math
 import mimetypes
@@ -7,6 +8,7 @@ import re
 import subprocess
 import sys
 import threading
+import urllib.request
 from pathlib import Path
 from typing import Literal
 import webbrowser
@@ -35,7 +37,12 @@ app.add_middleware(
 produtos = []
 bebidas = []
 
-# ---------- Banco salvo dentro deste arquivo ----------
+# ---------- Banco de dados ----------
+# Com SUPABASE_SECRET_KEY definida, os produtos ficam no Supabase (necessário na Vercel).
+# Sem ela, no computador, ficam na linha BANCO deste arquivo.
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://scchcmfnkrtxidxfefxe.supabase.co")
+SUPABASE_CHAVE = os.environ.get("SUPABASE_SECRET_KEY", "").strip()
+
 # A linha abaixo é reescrita pelo próprio programa. Mantenha em uma linha só.
 BANCO = {"produtos": [], "bebidas": []}
 
@@ -45,9 +52,29 @@ ultima_leitura = None
 trava = threading.Lock()  # as rotas rodam em paralelo: uma alteração por vez
 
 
+def supabase(metodo, corpo=None):
+    cabecalhos = {"apikey": SUPABASE_CHAVE, "Content-Type": "application/json", "Prefer": "return=representation"}
+    if SUPABASE_CHAVE.startswith("eyJ"):  # chave antiga (service_role)
+        cabecalhos["Authorization"] = f"Bearer {SUPABASE_CHAVE}"
+    pedido = urllib.request.Request(
+        f"{SUPABASE_URL}/rest/v1/cardapio_banco?id=eq.1",
+        data=None if corpo is None else json.dumps(corpo).encode("utf-8"),
+        headers=cabecalhos,
+        method=metodo,
+    )
+    with urllib.request.urlopen(pedido, timeout=10) as resposta:
+        linhas = json.load(resposta)
+    if not linhas:
+        raise OSError("Linha do cardápio não encontrada no Supabase")
+    return linhas[0]["dados"]
+
+
 def salvar_banco():
+    if SUPABASE_CHAVE:
+        supabase("PATCH", {"dados": {"produtos": produtos, "bebidas": bebidas}})
+        return
     if os.environ.get("VERCEL"):
-        return  # disco somente leitura na Vercel: alterações ficam só em memória
+        raise OSError("Defina SUPABASE_SECRET_KEY na Vercel")
     linha = "BANCO = " + repr({"produtos": produtos, "bebidas": bebidas})
     codigo, trocas = LINHA_BANCO.subn(lambda _: linha, ARQUIVO.read_text(encoding="utf-8"), count=1)
     if not trocas:
@@ -61,6 +88,11 @@ def salvar_banco():
 def carregar_banco():
     # relê só quando o arquivo mudou (ex.: salvo pela janela do /config)
     global ultima_leitura
+    if SUPABASE_CHAVE:
+        dados = supabase("GET")
+        produtos[:] = dados["produtos"]
+        bebidas[:] = dados["bebidas"]
+        return
     modificado = ARQUIVO.stat().st_mtime_ns
     if modificado == ultima_leitura:
         return
@@ -84,7 +116,10 @@ def copiar_banco():
     return [dict(p) for p in produtos], [dict(b) for b in bebidas]
 
 
-carregar_banco()
+try:
+    carregar_banco()
+except OSError as erro:
+    print(f"Não foi possível ler o banco: {erro}", file=sys.stderr)
 
 
 class NovoProduto(BaseModel):
@@ -100,6 +135,12 @@ def erro_de_validacao(_: Request, erro: RequestValidationError):
     # sem devolver o valor recebido: NaN/Infinity quebrariam o JSON da resposta (erro 500)
     detalhes = [{"campo": list(e["loc"]), "mensagem": e["msg"]} for e in erro.errors()]
     return JSONResponse({"detail": detalhes}, status_code=422)
+
+
+@app.exception_handler(OSError)
+def erro_de_banco(_: Request, erro: OSError):
+    print(f"Erro no banco: {erro}", file=sys.stderr)
+    return JSONResponse({"detail": "Banco de dados indisponível."}, status_code=503)
 
 
 # ---------- Rotas ----------
